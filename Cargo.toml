@@ -1,0 +1,17 @@
+[package]
+name = "deliria-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A custom Rust 3D game engine with embedded Lua scripting"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anyhow = "1.0"
+bytemuck = { version = "1.24", features = ["derive"] }
+glam = "0.30"
+mlua = { version = "0.11", features = ["lua54", "vendored"] }
+pollster = "0.4"
+wgpu = "27.0.1"
+winit = "0.30.12"
+
