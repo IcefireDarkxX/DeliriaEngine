@@ -9,7 +9,7 @@ use winit::{
     window::{Window, WindowAttributes, WindowId},
 };
 
-use crate::{renderer::Renderer, scene::World, scripting::ScriptRuntime};
+use crate::{audio::AudioSystem, renderer::Renderer, scene::World, scripting::ScriptRuntime};
 
 const DEMO_SCRIPT_PATH: &str = "assets/scripts/main.lua";
 
@@ -120,6 +120,7 @@ impl ApplicationHandler for EngineApp {
 struct Engine {
     window: Arc<Window>,
     renderer: Renderer,
+    audio: AudioSystem,
     world: World,
     scripts: ScriptRuntime,
     last_frame: Instant,
@@ -128,15 +129,18 @@ struct Engine {
 impl Engine {
     async fn new(window: Arc<Window>) -> Result<Self> {
         let renderer = Renderer::new(Arc::clone(&window)).await?;
+        let mut audio = AudioSystem::new().context("failed to initialize engine audio")?;
         let script_source = std::fs::read_to_string(DEMO_SCRIPT_PATH)
             .with_context(|| format!("failed to read game script at {DEMO_SCRIPT_PATH}"))?;
         let scripts = ScriptRuntime::new(&script_source)?;
         let mut world = World::default();
         scripts.update(0.0, &mut world)?;
+        audio.apply_commands(scripts.take_audio_commands())?;
 
         Ok(Self {
             window,
             renderer,
+            audio,
             world,
             scripts,
             last_frame: Instant::now(),
@@ -149,6 +153,8 @@ impl Engine {
         self.last_frame = now;
 
         self.scripts.update(delta_seconds, &mut self.world)?;
+        self.audio
+            .apply_commands(self.scripts.take_audio_commands())?;
         self.world.step_physics(delta_seconds);
         self.renderer.render(&self.world)
     }
