@@ -27,6 +27,10 @@ enum SceneCommand {
         id: u32,
         velocity: Vec3,
     },
+    SetAngularVelocity {
+        id: u32,
+        angular_velocity: Vec3,
+    },
     SetPhysicsMaterial {
         id: u32,
         mass: f32,
@@ -129,6 +133,23 @@ impl ScriptRuntime {
             )
             .map_err(lua_error)?;
 
+        let angular_velocity_commands = Rc::clone(&commands);
+        engine
+            .set(
+                "set_angular_velocity",
+                lua.create_function(move |_, (id, x, y, z): (u32, f32, f32, f32)| {
+                    angular_velocity_commands
+                        .borrow_mut()
+                        .push(SceneCommand::SetAngularVelocity {
+                            id,
+                            angular_velocity: Vec3::new(x, y, z),
+                        });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
         let material_commands = Rc::clone(&commands);
         engine
             .set(
@@ -194,6 +215,12 @@ impl ScriptRuntime {
                 }
                 SceneCommand::SetVelocity { id, velocity } => {
                     world.set_velocity(id, velocity)?;
+                }
+                SceneCommand::SetAngularVelocity {
+                    id,
+                    angular_velocity,
+                } => {
+                    world.set_angular_velocity(id, angular_velocity)?;
                 }
                 SceneCommand::SetPhysicsMaterial {
                     id,
@@ -312,5 +339,24 @@ mod tests {
         assert_eq!(world.cubes()[0].mass, 2.0);
         assert_eq!(world.cubes()[0].restitution, 0.5);
         assert_eq!(world.cubes()[0].friction, 0.25);
+    }
+
+    #[test]
+    fn lua_can_set_angular_velocity() {
+        let script = ScriptRuntime::new(
+            r#"
+            local cube = engine.spawn_cube(0, 0, 0, 1, 1, 1)
+            engine.set_body_type(cube, "dynamic")
+            engine.set_angular_velocity(cube, 0, 2, 0)
+            return { update = function() end }
+            "#,
+        )
+        .unwrap();
+        let mut world = World::default();
+
+        script.update(0.0, &mut world).unwrap();
+        world.step_physics(1.0 / 60.0);
+
+        assert!((world.cubes()[0].transform.rotation * Vec3::X - Vec3::X).length() > 0.01);
     }
 }

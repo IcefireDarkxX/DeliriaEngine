@@ -7,11 +7,11 @@ DeliriaEngine is a custom, native 3D game-engine foundation written in Rust with
 - Cross-platform GPU surface setup and resize handling.
 - Instanced 3D cube rendering with a depth buffer, perspective camera, and directional diffuse lighting.
 - A small scene world with stable entity IDs and transforms.
-- Fixed-timestep gravity and AABB collision resolution for static and dynamic unit-cube bodies, including iterative contact solving, mass-weighted correction, configurable restitution/friction, and sweep-and-prune broadphase.
+- Fixed-timestep gravity, oriented-box collision detection, iterative contact solving, mass-weighted impulses, angular inertia, configurable restitution/friction, sweep-and-prune broadphase, and swept-SAT continuous collision detection for linear motion.
 - Embedded Lua 5.4 scripts that spawn colored cubes and update their rotations.
 - Error propagation for invalid scene commands, script errors, window setup, and GPU failures.
 
-This is a working engine foundation, not a claim of feature parity with mature engines. Physics is intentionally limited to unit cubes with axis-aligned collision bounds; rotated visuals do not rotate their collision shape. The broadphase uses sweep-and-prune on one axis, so densely overlapping scenes can still require quadratic work. Angular dynamics, continuous collision detection, and arbitrary collider shapes are not implemented. Asset/model loading, a general-purpose ECS, editor, input mapping, audio, and production PBR/shadowing are not implemented yet.
+This is a working engine foundation, not a claim of feature parity with mature engines. Physics is limited to unit-cube rigid bodies. Continuous collision detection sweeps translation over each fixed step; rotation during a sweep is approximated by conservative broadphase bounds and is not solved with rotational time-of-impact. The broadphase uses sweep-and-prune on one axis, so densely overlapping scenes can still require quadratic work. Arbitrary collider shapes, angular damping, and torque-driven angular acceleration are not implemented. Asset/model loading, a general-purpose ECS, editor, input mapping, audio, and production PBR/shadowing are not implemented yet.
 
 ## Requirements
 
@@ -50,10 +50,11 @@ The Lua bridge queues scene changes and applies them on the Rust side once per f
 
 ## Physics API
 
-Spawned cubes are static by default. Change body type to `"dynamic"` to enable gravity and collision response; static bodies do not move. Dynamic cube bodies have unit mass by default. Physics advances at a fixed 60 Hz with a bounded number of catch-up steps per frame and iterates contact resolution to improve stack stability.
+Spawned cubes are static by default. Change body type to `"dynamic"` to enable gravity and collision response; static bodies do not move. Dynamic cube bodies have unit mass by default. Physics advances at a fixed 60 Hz with a bounded number of catch-up steps per frame and iterates contact resolution to improve stack stability. Collisions can spin bodies; cubes use the unit-cube inertia tensor scaled by mass.
 
 - `engine.set_body_type(id, "static" | "dynamic")` selects whether a cube is immovable or simulated.
 - `engine.set_velocity(id, x, y, z)` sets the velocity in world units per second; the entity must be dynamic.
+- `engine.set_angular_velocity(id, x, y, z)` sets the angular velocity in radians per second; the entity must be dynamic.
 - `engine.set_physics_material(id, mass, restitution, friction)` sets a positive mass and restitution/friction coefficients in the inclusive range `0..=1`.
 
 The demo creates a static floor and a dynamic cube that falls onto it.
