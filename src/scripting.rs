@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use glam::Vec3;
 use mlua::{Error as LuaError, Function, Lua, Table, Value};
 
-use crate::scene::World;
+use crate::scene::{BodyType, World};
 
 enum SceneCommand {
     SpawnCube {
@@ -18,6 +18,20 @@ enum SceneCommand {
     SetRotation {
         id: u32,
         euler: Vec3,
+    },
+    SetBodyType {
+        id: u32,
+        body_type: BodyType,
+    },
+    SetVelocity {
+        id: u32,
+        velocity: Vec3,
+    },
+    SetPhysicsMaterial {
+        id: u32,
+        mass: f32,
+        restitution: f32,
+        friction: f32,
     },
 }
 
@@ -75,6 +89,67 @@ impl ScriptRuntime {
             )
             .map_err(lua_error)?;
 
+        let body_type_commands = Rc::clone(&commands);
+        engine
+            .set(
+                "set_body_type",
+                lua.create_function(move |_, (id, body_type): (u32, String)| {
+                    let body_type = match body_type.as_str() {
+                        "static" => BodyType::Static,
+                        "dynamic" => BodyType::Dynamic,
+                        _ => {
+                            return Err(LuaError::runtime(
+                                "body type must be either 'static' or 'dynamic'",
+                            ));
+                        }
+                    };
+                    body_type_commands
+                        .borrow_mut()
+                        .push(SceneCommand::SetBodyType { id, body_type });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let velocity_commands = Rc::clone(&commands);
+        engine
+            .set(
+                "set_velocity",
+                lua.create_function(move |_, (id, x, y, z): (u32, f32, f32, f32)| {
+                    velocity_commands
+                        .borrow_mut()
+                        .push(SceneCommand::SetVelocity {
+                            id,
+                            velocity: Vec3::new(x, y, z),
+                        });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let material_commands = Rc::clone(&commands);
+        engine
+            .set(
+                "set_physics_material",
+                lua.create_function(
+                    move |_, (id, mass, restitution, friction): (u32, f32, f32, f32)| {
+                        material_commands
+                            .borrow_mut()
+                            .push(SceneCommand::SetPhysicsMaterial {
+                                id,
+                                mass,
+                                restitution,
+                                friction,
+                            });
+                        Ok(())
+                    },
+                )
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
         lua.globals().set("engine", engine).map_err(lua_error)?;
         let game: Table = lua
             .load(source)
@@ -113,6 +188,20 @@ impl ScriptRuntime {
                 }
                 SceneCommand::SetRotation { id, euler } => {
                     world.set_rotation(id, euler)?;
+                }
+                SceneCommand::SetBodyType { id, body_type } => {
+                    world.set_body_type(id, body_type)?;
+                }
+                SceneCommand::SetVelocity { id, velocity } => {
+                    world.set_velocity(id, velocity)?;
+                }
+                SceneCommand::SetPhysicsMaterial {
+                    id,
+                    mass,
+                    restitution,
+                    friction,
+                } => {
+                    world.set_physics_material(id, mass, restitution, friction)?;
                 }
             }
         }
@@ -167,5 +256,61 @@ mod tests {
         )
         .unwrap();
         assert!(script.update(0.0, &mut World::default()).is_err());
+    }
+
+    #[test]
+    fn lua_can_create_dynamic_bodies_and_set_their_velocity() {
+        let script = ScriptRuntime::new(
+            r#"
+            local cube = engine.spawn_cube(0, 2, 0, 1, 0, 0)
+            engine.set_body_type(cube, "dynamic")
+            engine.set_velocity(cube, 3, 4, 5)
+            return { update = function() end }
+            "#,
+        )
+        .unwrap();
+        let mut world = World::default();
+
+        script.update(0.0, &mut world).unwrap();
+        world.step_physics(1.0 / 60.0);
+
+        assert!((world.cubes()[0].transform.translation.x - 0.05).abs() < 0.0001);
+        assert!((world.cubes()[0].transform.translation.y - 2.063942).abs() < 0.0001);
+        assert!((world.cubes()[0].transform.translation.z - 0.083333336).abs() < 0.0001);
+    }
+
+    #[test]
+    fn lua_rejects_unknown_body_types() {
+        assert!(
+            ScriptRuntime::new(
+                r#"
+            local cube = engine.spawn_cube(0, 0, 0, 1, 1, 1)
+            engine.set_body_type(cube, "kinematic")
+            return { update = function() end }
+            "#,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn lua_can_configure_mass_and_surface_response() {
+        let script = ScriptRuntime::new(
+            r#"
+            local cube = engine.spawn_cube(0, 0, 0, 1, 1, 1)
+            engine.set_body_type(cube, "dynamic")
+            engine.set_physics_material(cube, 2, 0.5, 0.25)
+            return { update = function() end }
+            "#,
+        )
+        .unwrap();
+        let mut world = World::default();
+
+        script.update(0.0, &mut world).unwrap();
+        world.step_physics(1.0 / 60.0);
+
+        assert_eq!(world.cubes()[0].mass, 2.0);
+        assert_eq!(world.cubes()[0].restitution, 0.5);
+        assert_eq!(world.cubes()[0].friction, 0.25);
     }
 }
