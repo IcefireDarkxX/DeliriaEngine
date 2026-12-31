@@ -7,10 +7,11 @@ DeliriaEngine is a custom, native 3D game-engine foundation written in Rust with
 - Cross-platform GPU surface setup and resize handling.
 - Instanced 3D cube rendering with a depth buffer, perspective camera, and directional diffuse lighting.
 - A small scene world with stable entity IDs and transforms.
+- Fixed-timestep gravity and AABB collision resolution for static and dynamic unit-cube bodies, including iterative contact solving, mass-weighted correction, configurable restitution/friction, and sweep-and-prune broadphase.
 - Embedded Lua 5.4 scripts that spawn colored cubes and update their rotations.
 - Error propagation for invalid scene commands, script errors, window setup, and GPU failures.
 
-This is a working engine foundation, not a claim of feature parity with mature engines. Asset/model loading, a general-purpose ECS, editor, input mapping, audio, physics, and production PBR/shadowing are not implemented yet.
+This is a working engine foundation, not a claim of feature parity with mature engines. Physics is intentionally limited to unit cubes with axis-aligned collision bounds; rotated visuals do not rotate their collision shape. The broadphase uses sweep-and-prune on one axis, so densely overlapping scenes can still require quadratic work. Angular dynamics, continuous collision detection, and arbitrary collider shapes are not implemented. Asset/model loading, a general-purpose ECS, editor, input mapping, audio, and production PBR/shadowing are not implemented yet.
 
 ## Requirements
 
@@ -46,6 +47,16 @@ return {
 - `engine.set_rotation(id, x, y, z)` sets its XYZ Euler rotation in radians.
 
 The Lua bridge queues scene changes and applies them on the Rust side once per frame; scripts do not access GPU state or Rust memory directly.
+
+## Physics API
+
+Spawned cubes are static by default. Change body type to `"dynamic"` to enable gravity and collision response; static bodies do not move. Dynamic cube bodies have unit mass by default. Physics advances at a fixed 60 Hz with a bounded number of catch-up steps per frame and iterates contact resolution to improve stack stability.
+
+- `engine.set_body_type(id, "static" | "dynamic")` selects whether a cube is immovable or simulated.
+- `engine.set_velocity(id, x, y, z)` sets the velocity in world units per second; the entity must be dynamic.
+- `engine.set_physics_material(id, mass, restitution, friction)` sets a positive mass and restitution/friction coefficients in the inclusive range `0..=1`.
+
+The demo creates a static floor and a dynamic cube that falls onto it.
 
 ## Verify
 

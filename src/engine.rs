@@ -149,6 +149,7 @@ impl Engine {
         self.last_frame = now;
 
         self.scripts.update(delta_seconds, &mut self.world)?;
+        self.world.step_physics(delta_seconds);
         self.renderer.render(&self.world)
     }
 }
