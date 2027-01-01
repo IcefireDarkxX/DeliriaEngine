@@ -63,12 +63,19 @@ The demo creates a static floor and a dynamic cube that falls onto it.
 
 ## Audio API
 
-The engine uses Kira with its native `cpal` output backend. It creates one listener at the origin and stores decoded static sounds in memory. Audio paths are resolved relative to the process working directory; playback and listener/emitter operations are applied on the main engine thread.
+The engine uses Kira with its native `cpal` output backend. It creates one listener at the origin. Buffered sounds are decoded and cached in memory by canonical file path; streamed sounds keep a path and decode during playback. Audio paths are resolved relative to the process working directory, and playback/listener/emitter commands are applied on the main engine thread.
 
 ```lua
 engine.load_sound("bell", "assets/audio/bell.wav")
+engine.create_audio_bus("music", -6, "reverb", 0.4)
+engine.load_streaming_sound("theme", "assets/audio/theme.ogg")
+engine.play_streaming_on_bus("theme", "music")
 engine.create_audio_emitter(1, 0, 0, -4)
 engine.play_spatial_sound(1, "bell")
+engine.play_audio_sequence("music", 120, {
+    { sound = "bell", beat = 0 },
+    { sound = "bell", beat = 4 }
+})
 
 return {
     update = function(dt)
@@ -81,6 +88,13 @@ return {
 
 - `engine.load_sound(name, path)` decodes and caches a WAV, Ogg Vorbis, or MP3 sound.
 - `engine.play_sound(name)` plays a cached sound without spatialization.
+- `engine.load_streaming_sound(name, path)` registers a path-backed WAV, Ogg Vorbis, or MP3 asset; `engine.play_streaming_on_bus(name, bus)` streams it through a bus.
+- `engine.reload_sound(name)` reloads a registered asset. Buffered aliases share the refreshed cache entry.
+- `engine.unload_sound(name)` removes an alias and releases its decoded buffer when no other alias uses that file.
+- `engine.create_audio_bus(name, volume_db, effect, amount)` creates a mixer bus. Effects are `none`, `reverb` (feedback `0..=0.95`), `delay` (seconds `0.01..=2`), or `low_pass` (cutoff Hz `20..=20000`).
+- `engine.set_audio_bus_volume(name, volume_db)` changes bus gain (`-80..=24` dB); `engine.pause_audio_bus(name)` and `engine.resume_audio_bus(name)` suspend or resume that bus.
+- `engine.play_sound_on_bus(sound, bus)` routes a buffered sound to a bus.
+- `engine.play_audio_sequence(bus, bpm, events)` schedules registered sounds on beat boundaries. Each event is `{ sound = "asset_name", beat = integer }`; events may reference buffered or streamed sounds.
 - `engine.create_audio_emitter(id, x, y, z)` creates a spatial audio source.
 - `engine.set_audio_emitter_position(id, x, y, z)` moves an emitter.
 - `engine.play_spatial_sound(id, name)` plays a cached sound through an emitter.

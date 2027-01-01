@@ -8,7 +8,7 @@ use glam::{EulerRot, Quat, Vec3};
 use mlua::{Error as LuaError, Function, Lua, Table, Value};
 
 use crate::{
-    audio::AudioCommand,
+    audio::{AudioCommand, BusEffect, SequenceEvent},
     scene::{BodyType, World},
 };
 
@@ -197,7 +197,174 @@ impl ScriptRuntime {
                 lua.create_function(move |_, name: String| {
                     play_sound_commands
                         .borrow_mut()
-                        .push(AudioCommand::PlaySound { name });
+                        .push(AudioCommand::PlaySound { name, bus: None });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let streaming_asset_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "load_streaming_sound",
+                lua.create_function(move |_, (name, path): (String, String)| {
+                    streaming_asset_commands
+                        .borrow_mut()
+                        .push(AudioCommand::LoadStreamingSound { name, path });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let reload_asset_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "reload_sound",
+                lua.create_function(move |_, name: String| {
+                    reload_asset_commands
+                        .borrow_mut()
+                        .push(AudioCommand::ReloadSound { name });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let unload_asset_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "unload_sound",
+                lua.create_function(move |_, name: String| {
+                    unload_asset_commands
+                        .borrow_mut()
+                        .push(AudioCommand::UnloadSound { name });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let create_bus_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "create_audio_bus",
+                lua
+                    .create_function(
+                        move |_,
+                              (name, volume_db, effect, effect_amount): (
+                            String,
+                            f32,
+                            String,
+                            f32,
+                        )| {
+                            let effect = BusEffect::parse(&effect)
+                                .map_err(|error| LuaError::runtime(error.to_string()))?;
+                            create_bus_commands
+                                .borrow_mut()
+                                .push(AudioCommand::CreateBus {
+                                    name,
+                                    volume_db,
+                                    effect,
+                                    effect_amount,
+                                });
+                            Ok(())
+                        },
+                    )
+                    .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let bus_volume_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "set_audio_bus_volume",
+                lua.create_function(move |_, (name, volume_db): (String, f32)| {
+                    bus_volume_commands
+                        .borrow_mut()
+                        .push(AudioCommand::SetBusVolume { name, volume_db });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let pause_bus_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "pause_audio_bus",
+                lua.create_function(move |_, name: String| {
+                    pause_bus_commands
+                        .borrow_mut()
+                        .push(AudioCommand::PauseBus { name });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let resume_bus_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "resume_audio_bus",
+                lua.create_function(move |_, name: String| {
+                    resume_bus_commands
+                        .borrow_mut()
+                        .push(AudioCommand::ResumeBus { name });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let bus_sound_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "play_sound_on_bus",
+                lua.create_function(move |_, (name, bus): (String, String)| {
+                    bus_sound_commands
+                        .borrow_mut()
+                        .push(AudioCommand::PlaySound {
+                            name,
+                            bus: Some(bus),
+                        });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let streaming_play_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "play_streaming_on_bus",
+                lua.create_function(move |_, (name, bus): (String, String)| {
+                    streaming_play_commands
+                        .borrow_mut()
+                        .push(AudioCommand::PlayStreaming { name, bus });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let sequence_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "play_audio_sequence",
+                lua.create_function(move |_, (bus, bpm, sequence): (String, f64, Table)| {
+                    let mut events = Vec::new();
+                    for item in sequence.sequence_values::<Table>() {
+                        let item = item?;
+                        events.push(SequenceEvent {
+                            sound: item.get("sound")?,
+                            beat: item.get("beat")?,
+                        });
+                    }
+                    sequence_commands
+                        .borrow_mut()
+                        .push(AudioCommand::PlaySequence { bus, bpm, events });
                     Ok(())
                 })
                 .map_err(lua_error)?,
@@ -506,5 +673,74 @@ mod tests {
             AudioCommand::PlaySpatialSound { id: 5, .. }
         ));
         assert!(matches!(commands[5], AudioCommand::PlaySound { .. }));
+    }
+
+    #[test]
+    fn lua_audio_api_queues_bus_streaming_and_sequence_commands() {
+        let script = ScriptRuntime::new(
+            r#"
+            engine.load_streaming_sound("music", "assets/audio/music.ogg")
+            engine.create_audio_bus("music", -6, "low_pass", 12000)
+            engine.set_audio_bus_volume("music", -3)
+            engine.pause_audio_bus("music")
+            engine.resume_audio_bus("music")
+            engine.play_sound_on_bus("wind", "music")
+            engine.play_streaming_on_bus("music", "music")
+            engine.play_audio_sequence("music", 120, {
+                { sound = "kick", beat = 0 },
+                { sound = "snare", beat = 2 }
+            })
+            engine.reload_sound("music")
+            engine.unload_sound("music")
+            return { update = function() end }
+            "#,
+        )
+        .unwrap();
+        let commands = script.take_audio_commands();
+
+        assert_eq!(commands.len(), 10);
+        assert!(matches!(
+            &commands[0],
+            AudioCommand::LoadStreamingSound { name, .. } if name == "music"
+        ));
+        assert!(matches!(
+            commands[1],
+            AudioCommand::CreateBus {
+                effect: BusEffect::LowPass,
+                ..
+            }
+        ));
+        assert!(matches!(commands[2], AudioCommand::SetBusVolume { .. }));
+        assert!(matches!(commands[3], AudioCommand::PauseBus { .. }));
+        assert!(matches!(commands[4], AudioCommand::ResumeBus { .. }));
+        assert!(matches!(
+            &commands[5],
+            AudioCommand::PlaySound { bus: Some(bus), .. } if bus == "music"
+        ));
+        assert!(matches!(commands[6], AudioCommand::PlayStreaming { .. }));
+        assert!(matches!(
+            &commands[7],
+            AudioCommand::PlaySequence { bpm, events, .. }
+                if *bpm == 120.0
+                    && events == &[
+                        SequenceEvent { sound: "kick".to_owned(), beat: 0 },
+                        SequenceEvent { sound: "snare".to_owned(), beat: 2 },
+                    ]
+        ));
+        assert!(matches!(commands[8], AudioCommand::ReloadSound { .. }));
+        assert!(matches!(commands[9], AudioCommand::UnloadSound { .. }));
+    }
+
+    #[test]
+    fn lua_rejects_unknown_audio_effect_presets() {
+        assert!(
+            ScriptRuntime::new(
+                r#"
+                engine.create_audio_bus("music", 0, "compressor", 1)
+                return { update = function() end }
+                "#,
+            )
+            .is_err()
+        );
     }
 }
