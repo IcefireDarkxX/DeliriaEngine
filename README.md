@@ -8,16 +8,18 @@ DeliriaEngine is a custom, native 3D game-engine foundation written in Rust with
 - Instanced 3D cube rendering with a depth buffer, perspective camera, and directional diffuse lighting.
 - A small scene world with stable entity IDs and transforms.
 - Fixed-timestep gravity, oriented-box collision detection, iterative contact solving, mass-weighted impulses, angular inertia, configurable restitution/friction, sweep-and-prune broadphase, and swept-SAT continuous collision detection for linear motion.
+- Kira-backed audio output with cached sound assets, non-spatial playback, 3D emitters, distance attenuation, and a movable/orientable listener.
 - Embedded Lua 5.4 scripts that spawn colored cubes and update their rotations.
 - Error propagation for invalid scene commands, script errors, window setup, and GPU failures.
 
-This is a working engine foundation, not a claim of feature parity with mature engines. Physics is limited to unit-cube rigid bodies. Continuous collision detection sweeps translation over each fixed step; rotation during a sweep is approximated by conservative broadphase bounds and is not solved with rotational time-of-impact. The broadphase uses sweep-and-prune on one axis, so densely overlapping scenes can still require quadratic work. Arbitrary collider shapes, angular damping, and torque-driven angular acceleration are not implemented. Asset/model loading, a general-purpose ECS, editor, input mapping, audio, and production PBR/shadowing are not implemented yet.
+This is a working engine foundation, not a claim of feature parity with mature engines. Physics is limited to unit-cube rigid bodies. Continuous collision detection sweeps translation over each fixed step; rotation during a sweep is approximated by conservative broadphase bounds and is not solved with rotational time-of-impact. The broadphase uses sweep-and-prune on one axis, so densely overlapping scenes can still require quadratic work. Arbitrary collider shapes, angular damping, and torque-driven angular acceleration are not implemented. Asset/model loading, a general-purpose ECS, editor, input mapping, and production PBR/shadowing are not implemented yet.
 
 ## Requirements
 
 - Rust 1.88 or newer.
 - A graphics adapter and driver supported by `wgpu`.
 - On Linux, the system development libraries required by `winit` (X11 or Wayland).
+- On Linux, ALSA development files are required to build Kira's native audio backend, and a supported output device is required at runtime.
 
 Lua 5.4 is built from the vendored source by `mlua`; a separate Lua installation is not required.
 
@@ -58,6 +60,33 @@ Spawned cubes are static by default. Change body type to `"dynamic"` to enable g
 - `engine.set_physics_material(id, mass, restitution, friction)` sets a positive mass and restitution/friction coefficients in the inclusive range `0..=1`.
 
 The demo creates a static floor and a dynamic cube that falls onto it.
+
+## Audio API
+
+The engine uses Kira with its native `cpal` output backend. It creates one listener at the origin and stores decoded static sounds in memory. Audio paths are resolved relative to the process working directory; playback and listener/emitter operations are applied on the main engine thread.
+
+```lua
+engine.load_sound("bell", "assets/audio/bell.wav")
+engine.create_audio_emitter(1, 0, 0, -4)
+engine.play_spatial_sound(1, "bell")
+
+return {
+    update = function(dt)
+        -- Position in world units; yaw, pitch, and roll are radians.
+        engine.set_audio_listener(0, 0, 0, 0, 0, 0)
+        engine.set_audio_emitter_position(1, 0, 0, -4)
+    end
+}
+```
+
+- `engine.load_sound(name, path)` decodes and caches a WAV, Ogg Vorbis, or MP3 sound.
+- `engine.play_sound(name)` plays a cached sound without spatialization.
+- `engine.create_audio_emitter(id, x, y, z)` creates a spatial audio source.
+- `engine.set_audio_emitter_position(id, x, y, z)` moves an emitter.
+- `engine.play_spatial_sound(id, name)` plays a cached sound through an emitter.
+- `engine.set_audio_listener(x, y, z, yaw, pitch, roll)` updates the listener; the default forward direction is negative Z and up is positive Y.
+
+Unknown sound names or emitter IDs and audio-device initialization failures are reported as errors rather than silently ignored.
 
 ## Verify
 

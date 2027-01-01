@@ -4,10 +4,13 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use glam::Vec3;
+use glam::{EulerRot, Quat, Vec3};
 use mlua::{Error as LuaError, Function, Lua, Table, Value};
 
-use crate::scene::{BodyType, World};
+use crate::{
+    audio::AudioCommand,
+    scene::{BodyType, World},
+};
 
 enum SceneCommand {
     SpawnCube {
@@ -43,12 +46,14 @@ pub(crate) struct ScriptRuntime {
     _lua: Lua,
     update: Function,
     commands: Rc<RefCell<Vec<SceneCommand>>>,
+    audio_commands: Rc<RefCell<Vec<AudioCommand>>>,
 }
 
 impl ScriptRuntime {
     pub fn new(source: &str) -> Result<Self> {
         let lua = Lua::new();
         let commands = Rc::new(RefCell::new(Vec::new()));
+        let audio_commands = Rc::new(RefCell::new(Vec::new()));
         let next_entity_id = Rc::new(Cell::new(0_u32));
         let engine = lua.create_table().map_err(lua_error)?;
 
@@ -171,6 +176,101 @@ impl ScriptRuntime {
             )
             .map_err(lua_error)?;
 
+        let load_sound_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "load_sound",
+                lua.create_function(move |_, (name, path): (String, String)| {
+                    load_sound_commands
+                        .borrow_mut()
+                        .push(AudioCommand::LoadSound { name, path });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let play_sound_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "play_sound",
+                lua.create_function(move |_, name: String| {
+                    play_sound_commands
+                        .borrow_mut()
+                        .push(AudioCommand::PlaySound { name });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let create_emitter_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "create_audio_emitter",
+                lua.create_function(move |_, (id, x, y, z): (u32, f32, f32, f32)| {
+                    create_emitter_commands
+                        .borrow_mut()
+                        .push(AudioCommand::CreateEmitter {
+                            id,
+                            position: Vec3::new(x, y, z),
+                        });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let emitter_position_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "set_audio_emitter_position",
+                lua.create_function(move |_, (id, x, y, z): (u32, f32, f32, f32)| {
+                    emitter_position_commands
+                        .borrow_mut()
+                        .push(AudioCommand::SetEmitterPosition {
+                            id,
+                            position: Vec3::new(x, y, z),
+                        });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let spatial_sound_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "play_spatial_sound",
+                lua.create_function(move |_, (id, name): (u32, String)| {
+                    spatial_sound_commands
+                        .borrow_mut()
+                        .push(AudioCommand::PlaySpatialSound { id, name });
+                    Ok(())
+                })
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
+        let listener_commands = Rc::clone(&audio_commands);
+        engine
+            .set(
+                "set_audio_listener",
+                lua.create_function(
+                    move |_, (x, y, z, yaw, pitch, roll): (f32, f32, f32, f32, f32, f32)| {
+                        listener_commands
+                            .borrow_mut()
+                            .push(AudioCommand::SetListenerTransform {
+                                position: Vec3::new(x, y, z),
+                                rotation: Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll),
+                            });
+                        Ok(())
+                    },
+                )
+                .map_err(lua_error)?,
+            )
+            .map_err(lua_error)?;
+
         lua.globals().set("engine", engine).map_err(lua_error)?;
         let game: Table = lua
             .load(source)
@@ -188,6 +288,7 @@ impl ScriptRuntime {
             _lua: lua,
             update,
             commands,
+            audio_commands,
         })
     }
 
@@ -233,6 +334,10 @@ impl ScriptRuntime {
             }
         }
         Ok(())
+    }
+
+    pub fn take_audio_commands(&self) -> Vec<AudioCommand> {
+        std::mem::take(&mut *self.audio_commands.borrow_mut())
     }
 }
 
@@ -358,5 +463,48 @@ mod tests {
         world.step_physics(1.0 / 60.0);
 
         assert!((world.cubes()[0].transform.rotation * Vec3::X - Vec3::X).length() > 0.01);
+    }
+
+    #[test]
+    fn lua_audio_api_queues_sound_emitter_and_listener_commands() {
+        let script = ScriptRuntime::new(
+            r#"
+            engine.load_sound("wind", "assets/audio/wind.ogg")
+            engine.create_audio_emitter(5, 1, 2, 3)
+            engine.set_audio_listener(0, 1, 0, 0, 0, 0)
+            return {
+                update = function()
+                    engine.set_audio_emitter_position(5, 2, 2, 3)
+                    engine.play_spatial_sound(5, "wind")
+                    engine.play_sound("wind")
+                end
+            }
+            "#,
+        )
+        .unwrap();
+        let mut world = World::default();
+
+        script.update(0.0, &mut world).unwrap();
+        let commands = script.take_audio_commands();
+
+        assert_eq!(commands.len(), 6);
+        assert!(matches!(commands[0], AudioCommand::LoadSound { .. }));
+        assert!(matches!(
+            commands[1],
+            AudioCommand::CreateEmitter { id: 5, .. }
+        ));
+        assert!(matches!(
+            commands[2],
+            AudioCommand::SetListenerTransform { .. }
+        ));
+        assert!(matches!(
+            commands[3],
+            AudioCommand::SetEmitterPosition { id: 5, .. }
+        ));
+        assert!(matches!(
+            commands[4],
+            AudioCommand::PlaySpatialSound { id: 5, .. }
+        ));
+        assert!(matches!(commands[5], AudioCommand::PlaySound { .. }));
     }
 }
