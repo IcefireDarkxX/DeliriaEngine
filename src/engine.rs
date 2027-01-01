@@ -18,6 +18,7 @@ pub struct EngineConfig {
     pub title: String,
     pub width: u32,
     pub height: u32,
+    pub msaa_sample_count: u32,
 }
 
 impl Default for EngineConfig {
@@ -26,6 +27,7 @@ impl Default for EngineConfig {
             title: "Deliria Engine".to_owned(),
             width: 1280,
             height: 720,
+            msaa_sample_count: 4,
         }
     }
 }
@@ -75,7 +77,7 @@ impl ApplicationHandler for EngineApp {
             }
         };
 
-        match pollster::block_on(Engine::new(window)) {
+        match pollster::block_on(Engine::new(window, self.config.msaa_sample_count)) {
             Ok(engine) => self.engine = Some(engine),
             Err(error) => {
                 self.startup_error = Some(error);
@@ -127,8 +129,8 @@ struct Engine {
 }
 
 impl Engine {
-    async fn new(window: Arc<Window>) -> Result<Self> {
-        let renderer = Renderer::new(Arc::clone(&window)).await?;
+    async fn new(window: Arc<Window>, msaa_sample_count: u32) -> Result<Self> {
+        let renderer = Renderer::new(Arc::clone(&window), msaa_sample_count).await?;
         let mut audio = AudioSystem::new().context("failed to initialize engine audio")?;
         let script_source = std::fs::read_to_string(DEMO_SCRIPT_PATH)
             .with_context(|| format!("failed to read game script at {DEMO_SCRIPT_PATH}"))?;

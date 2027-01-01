@@ -73,12 +73,15 @@ pub(crate) struct Renderer {
     camera_bind_group: wgpu::BindGroup,
     vertex_buffer: wgpu::Buffer,
     instance_buffer: wgpu::Buffer,
+    msaa_color_view: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
+    msaa_sample_count: u32,
     instance_capacity: usize,
 }
 
 impl Renderer {
-    pub async fn new(window: Arc<Window>) -> Result<Self> {
+    pub async fn new(window: Arc<Window>, requested_sample_count: u32) -> Result<Self> {
+        validate_sample_count(requested_sample_count)?;
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -101,6 +104,14 @@ impl Renderer {
         let config = surface
             .get_default_config(&adapter, width, height)
             .context("GPU surface does not support the selected adapter")?;
+        let color_format_features = adapter.get_texture_format_features(config.format);
+        let depth_format_features = adapter.get_texture_format_features(DEPTH_FORMAT);
+        let msaa_sample_count = select_sample_count(
+            requested_sample_count,
+            color_format_features,
+            depth_format_features,
+        )
+        .context("GPU adapter does not support even single-sample rendering")?;
         surface.configure(&device, &config);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -162,7 +173,10 @@ impl Renderer {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: Default::default(),
+            multisample: wgpu::MultisampleState {
+                count: msaa_sample_count,
+                ..Default::default()
+            },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_main"),
@@ -189,7 +203,9 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let depth_view = create_depth_view(&device, width, height);
+        let msaa_color_view =
+            create_msaa_color_view(&device, width, height, config.format, msaa_sample_count);
+        let depth_view = create_depth_view(&device, width, height, msaa_sample_count);
 
         Ok(Self {
             surface,
@@ -201,7 +217,9 @@ impl Renderer {
             camera_bind_group,
             vertex_buffer,
             instance_buffer,
+            msaa_color_view,
             depth_view,
+            msaa_sample_count,
             instance_capacity,
         })
     }
@@ -213,7 +231,14 @@ impl Renderer {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
-        self.depth_view = create_depth_view(&self.device, width, height);
+        self.msaa_color_view = create_msaa_color_view(
+            &self.device,
+            width,
+            height,
+            self.config.format,
+            self.msaa_sample_count,
+        );
+        self.depth_view = create_depth_view(&self.device, width, height, self.msaa_sample_count);
         self.queue.write_buffer(
             &self.camera_buffer,
             0,
@@ -250,6 +275,8 @@ impl Renderer {
             Err(wgpu::SurfaceError::Other) => bail!("GPU surface returned an unexpected error"),
         };
         let view = frame.texture.create_view(&Default::default());
+        let multisampled = self.msaa_color_view.is_some();
+        let color_view = self.msaa_color_view.as_ref().unwrap_or(&view);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -259,9 +286,9 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Deliria 3D scene"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: color_view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: multisampled.then_some(&view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: 0.025,
@@ -269,7 +296,11 @@ impl Renderer {
                             b: 0.055,
                             a: 1.0,
                         }),
-                        store: wgpu::StoreOp::Store,
+                        store: if multisampled {
+                            wgpu::StoreOp::Discard
+                        } else {
+                            wgpu::StoreOp::Store
+                        },
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -308,7 +339,70 @@ fn camera_matrix(width: u32, height: u32) -> Mat4 {
     projection * view
 }
 
-fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+fn validate_sample_count(sample_count: u32) -> Result<()> {
+    if matches!(sample_count, 1 | 2 | 4 | 8 | 16) {
+        Ok(())
+    } else {
+        bail!("MSAA sample count must be one of 1, 2, 4, 8, or 16");
+    }
+}
+
+fn select_sample_count(
+    requested: u32,
+    color: wgpu::TextureFormatFeatures,
+    depth: wgpu::TextureFormatFeatures,
+) -> Option<u32> {
+    let render_attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    if !color.allowed_usages.contains(render_attachment)
+        || !depth.allowed_usages.contains(render_attachment)
+    {
+        return None;
+    }
+
+    [16, 8, 4, 2, 1].into_iter().find(|&sample_count| {
+        sample_count <= requested
+            && color.flags.sample_count_supported(sample_count)
+            && (sample_count == 1
+                || (color
+                    .flags
+                    .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+                    && depth.flags.sample_count_supported(sample_count)))
+    })
+}
+
+fn create_msaa_color_view(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+) -> Option<wgpu::TextureView> {
+    if sample_count == 1 {
+        return None;
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("MSAA color target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    Some(texture.create_view(&Default::default()))
+}
+
+fn create_depth_view(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    sample_count: u32,
+) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Depth buffer"),
         size: wgpu::Extent3d {
@@ -317,7 +411,7 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
-        sample_count: 1,
+        sample_count,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -395,4 +489,66 @@ fn cube_vertices() -> [Vertex; 36] {
         }
     }
     vertices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn features(flags: wgpu::TextureFormatFeatureFlags) -> wgpu::TextureFormatFeatures {
+        wgpu::TextureFormatFeatures {
+            allowed_usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            flags,
+        }
+    }
+
+    #[test]
+    fn accepts_only_supported_msaa_sample_count_values() {
+        for count in [1, 2, 4, 8, 16] {
+            assert!(validate_sample_count(count).is_ok());
+        }
+        for count in [0, 3, 5, 32] {
+            assert!(validate_sample_count(count).is_err());
+        }
+    }
+
+    #[test]
+    fn selects_highest_common_supported_sample_count_at_or_below_request() {
+        let flags = wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X2
+            | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
+            | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE;
+        assert_eq!(
+            select_sample_count(8, features(flags), features(flags)),
+            Some(4)
+        );
+        assert_eq!(
+            select_sample_count(2, features(flags), features(flags)),
+            Some(2)
+        );
+        assert_eq!(
+            select_sample_count(1, features(flags), features(flags)),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn falls_back_to_single_sample_when_color_cannot_resolve_or_depth_lacks_support() {
+        let color_without_resolve = features(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4);
+        let depth_with_resolve = features(
+            wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
+                | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE,
+        );
+        assert_eq!(
+            select_sample_count(4, color_without_resolve, depth_with_resolve),
+            Some(1)
+        );
+        assert_eq!(
+            select_sample_count(
+                4,
+                depth_with_resolve,
+                features(wgpu::TextureFormatFeatureFlags::empty())
+            ),
+            Some(1)
+        );
+    }
 }
