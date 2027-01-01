@@ -5,7 +5,7 @@ DeliriaEngine is a custom, native 3D game-engine foundation written in Rust with
 ## Current capabilities
 
 - Cross-platform GPU surface setup and resize handling.
-- Instanced 3D cube rendering with a depth buffer, perspective camera, and directional diffuse lighting.
+- Instanced 3D cube rendering with a depth buffer, perspective camera, directional diffuse lighting, and configurable multisample antialiasing.
 - A small scene world with stable entity IDs and transforms.
 - Fixed-timestep gravity, oriented-box collision detection, iterative contact solving, mass-weighted impulses, angular inertia, configurable restitution/friction, sweep-and-prune broadphase, and swept-SAT continuous collision detection for linear motion.
 - Kira-backed audio output with cached sound assets, non-spatial playback, 3D emitters, distance attenuation, and a movable/orientable listener.
@@ -30,6 +30,20 @@ cargo run
 ```
 
 The demo loads `assets/scripts/main.lua`, which creates and animates a blue cube. Edit that file to change the scene.
+
+## Antialiasing
+
+The renderer uses multisample antialiasing (MSAA) with a default request of 4 samples. Configure the requested quality through `EngineConfig`:
+
+```rust
+let config = EngineConfig {
+    msaa_sample_count: 8,
+    ..EngineConfig::default()
+};
+run(config)?;
+```
+
+Valid requests are `1` (off), `2`, `4`, `8`, or `16`. At startup, the renderer checks the surface color and depth formats and selects the highest common supported sample count that does not exceed the request; it falls back to single-sample rendering when MSAA resolve or compatible depth sampling is unavailable. The multisample color/depth targets are recreated on window resize.
 
 ## Lua API
 
